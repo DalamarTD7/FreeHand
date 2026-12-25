@@ -292,3 +292,32 @@ def test_a_transient_image_service_failure_keeps_the_normal_stream_retry_budget(
     assert agent.call_model()["output"] == []
     assert len(sends) == 2 and waits == [.2]
     assert len([data for kind, data in events if kind == "retry"]) == 1
+
+
+@pytest.mark.parametrize("code,expected_sends", [("invalid_prompt", 1), ("invalid_request_error", 2)])
+def test_http_400_prompt_rejection_does_not_restore_edited_history(runner, code, expected_sends):
+    mod, agent, waits, events, sends, script = runner
+
+    def user(text):
+        return agent.provider.user([{"type": "input_text", "text": text}])
+
+    accepted, edited, newest = user("Accepted"), user("Edited"), user("New message")
+    agent.items = [accepted]
+    agent.save_transcript()
+    agent.save_meta()
+    last_good = agent.state_dir / "transcript.last_good.json"
+    snapshot = last_good.read_bytes()
+    transcript = agent.h / "transcript.json"
+    transcript.write_text(json.dumps({"items": [edited]}))
+    body = json.dumps({"error": {"code": code, "message": "Synthetic rejection"}})
+    script([mod._providers.HTTPStatusError(400, body)] * 2)
+
+    assert agent.submit("New message")[0] == "error"
+    assert [i for i in sends[0] if i.get("role") == "user"] == [edited, newest] and waits == []
+    assert len(sends) == expected_sends
+    if expected_sends == 1:
+        assert agent.edited_pending and [i for i in agent.items if i.get("role") == "user"] == [edited, newest]
+        assert json.loads(transcript.read_text())["items"] == agent.items
+        assert last_good.read_bytes() == snapshot
+    else:
+        assert not agent.edited_pending and accepted in sends[1] and edited not in sends[1]

@@ -573,6 +573,9 @@ class ModelError(Exception):
         self.retried_s = 0.0
 
     def rejects_transcript_edit(self) -> bool:
+        # A prompt rejection does not identify a malformed transcript.
+        if self.code == "invalid_prompt":
+            return False
         if self.status == 400:
             return True
         if self.status == 422:
